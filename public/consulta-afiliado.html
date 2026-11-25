@@ -536,6 +536,10 @@ function renderEstudios(data) {
             if (e.ResultadosLaboratorio) {
                 const vals = Object.entries(e.ResultadosLaboratorio).filter(([k,v]) => v);
                 if (vals.length > 0) {
+                    html += `<div class="mt-2 rounded border-2 border-orange-400 bg-orange-50 px-2 py-1 text-xs text-orange-900">
+                        <span class="font-bold">⚠️ Valores leídos automáticamente: pueden tener errores.</span>
+                        El informe oficial es el <strong>PDF firmado por el bioquímico responsable</strong>: verificá cada resultado en el PDF.
+                    </div>`;
                     html += `<div class="mt-2 grid grid-cols-2 gap-1">`;
                     vals.forEach(([k, v]) => {
                         const semaforo = evaluarSemaforoSimple(k, v);
@@ -620,8 +624,13 @@ function renderDerivaciones(data) {
 
 function evaluarSemaforoSimple(campo, valor) {
     const v = (valor || '').toString().toUpperCase();
-    if (['POSITIVO','REACTIVO','DETECTABLE'].some(x => v.includes(x))) return 'semaforo-rojo';
+    // Lectura dudosa: hay que mirarla en el PDF
+    if (v.includes('VERIFICAR')) return 'semaforo-gris';
+    // Primero los negativos: "NO REACTIVO" y "NO DETECTABLE" contienen la palabra positiva
     if (['NEGATIVO','NO REACTIVO','NO DETECTABLE','NORMAL'].some(x => v.includes(x))) return 'semaforo-verde';
+    if (['POSITIVO','REACTIVO','DETECTABLE'].some(x => v.includes(x))) return 'semaforo-rojo';
+    // VDRL informada con diluciones ("R 32 DILS"): es reactiva
+    if (/VDRL/i.test(campo || '') && (/^R\s*\d/.test(v.trim()) || v.includes('DIL'))) return 'semaforo-rojo';
     return 'semaforo-gris';
 }
 </script>
