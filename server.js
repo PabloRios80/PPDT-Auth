@@ -1211,6 +1211,10 @@ app.post("/api/estudios-paciente", async (req, res) => {
     .replace(/^[a-zA-Z]+/, "")
     .trim();
 
+  // El mismo paciente puede estar guardado con o sin ceros adelante o con
+  // letra F/M: se busca con todas las formas del DNI.
+  const variantesDni = variantesDniHV(dni);
+
   try {
     const estudiosEncontrados = [];
 
@@ -1218,10 +1222,11 @@ app.post("/api/estudios-paciente", async (req, res) => {
     const { data: laboratorios } = await supabase
       .from("practicas_historicas")
       .select("*")
-      .eq("dni", dniNormalizado)
+      .in("dni", variantesDni)
       .eq("tipo_practica", "laboratorio")
       .order("fecha", { ascending: false });
 
+    const labsPorFecha = {};
     (laboratorios || []).forEach((lab) => {
       let links = [];
       try {
@@ -1270,24 +1275,42 @@ app.post("/api/estudios-paciente", async (req, res) => {
         nombrePractica = campoConValor ? campoConValor[0] : "Individual";
       }
 
-      estudiosEncontrados.push({
-        TipoEstudio: esIndividual ? `Lab: ${nombrePractica}` : "Laboratorio",
+      // Un solo renglón de "Laboratorio" por fecha: si ese día hay varias
+      // filas (completa + individuales, o la misma cargada dos veces), se
+      // juntan los valores y los PDF en una sola.
+      const fechaLab = String(lab.fecha || "").slice(0, 10);
+      const existente = labsPorFecha[fechaLab];
+      if (existente) {
+        Object.entries(valoresConDato).forEach(([k, v]) => {
+          if (!existente.ResultadosLaboratorio[k]) existente.ResultadosLaboratorio[k] = v;
+        });
+        links.forEach((l) => {
+          if (l && !existente.LinksPDF.includes(l)) existente.LinksPDF.push(l);
+        });
+        if (!existente.LinkPDF && existente.LinksPDF.length) existente.LinkPDF = existente.LinksPDF[0];
+        if (!existente.Prestador && lab.prestador) existente.Prestador = lab.prestador;
+        return;
+      }
+      const nuevo = {
+        TipoEstudio: "Laboratorio",
         DNI: lab.dni,
         Nombre: lab.nombre || "",
         Apellido: lab.apellido || "",
         Fecha: lab.fecha || "",
         Prestador: lab.prestador || "",
         LinkPDF: links[0] || "",
-        LinksPDF: links,
-        ResultadosLaboratorio: esIndividual ? valoresConDato : todosLosValores,
-      });
+        LinksPDF: [...links],
+        ResultadosLaboratorio: { ...valoresConDato },
+      };
+      labsPorFecha[fechaLab] = nuevo;
+      estudiosEncontrados.push(nuevo);
     });
 
     // ── 2. ODONTOLOGÍA ──
     const { data: odonto } = await supabase
       .from("odontologia_consultas")
       .select("*")
-      .eq("dni", dniNormalizado)
+      .in("dni", variantesDni)
       .order("created_at", { ascending: false });
 
     (odonto || []).forEach((o) => {
@@ -1308,7 +1331,7 @@ app.post("/api/estudios-paciente", async (req, res) => {
     const { data: enfermeria } = await supabase
       .from("enfermeria_consultas")
       .select("*")
-      .eq("dni", dniNormalizado)
+      .in("dni", variantesDni)
       .order("created_at", { ascending: false });
 
     (enfermeria || []).forEach((e) => {
@@ -1349,7 +1372,7 @@ app.post("/api/estudios-paciente", async (req, res) => {
     const { data: otrasHistoricas } = await supabase
       .from("practicas_historicas")
       .select("*")
-      .eq("dni", dniNormalizado)
+      .in("dni", variantesDni)
       .in("tipo_practica", tiposOtros)
       .order("fecha", { ascending: false });
 
@@ -1410,7 +1433,7 @@ app.post("/api/estudios-paciente", async (req, res) => {
     const { data: practicasInd } = await supabase
       .from("practicas_autorizadas")
       .select("*")
-      .eq("dni", dniNormalizado)
+      .in("dni", variantesDni)
       .eq("estado", "REALIZADA")
       .order("fecha_carga", { ascending: false });
 
@@ -1435,6 +1458,32 @@ app.post("/api/estudios-paciente", async (req, res) => {
         desc === "consulta médica (día preventivo)"
           ? "Consultas médicas"
           : mapearTipoPractica(desc);
+
+      // Laboratorio importado de SIOS (códigos 6799xx, "PPDTE - ...") y
+      // registros administrativos o de facturación (módulos, acto
+      // bioquímico, telereceta, consejerías, consultas extramódulo, etc.):
+      // no son estudios. Solo se muestran si traen un PDF.
+      const codigo = String(p.codigo_prestacion || "").trim().replace(/^0+/, "");
+      if (codigo.startsWith("6799")) return;
+      if (tipo === "Otro" && !p.enlace_pdf) return;
+
+      // Mismo estudio que ya figura (estudios históricos o el relleno del
+      // médico) con hasta 30 días de diferencia: no se repite. Si este trae
+      // el PDF y el otro no, se le pasa el PDF.
+      const fechaP = p.fecha_carga ? new Date(p.fecha_carga) : null;
+      const yaEsta = estudiosEncontrados.find((e) => {
+        if (e.TipoEstudio !== tipo || !fechaP || !e.Fecha) return false;
+        const dif = Math.abs(new Date(e.Fecha) - fechaP) / 86400000;
+        return dif <= 30;
+      });
+      if (yaEsta) {
+        if (!yaEsta.LinkPDF && p.enlace_pdf) {
+          yaEsta.LinkPDF = p.enlace_pdf;
+          yaEsta.LinksPDF = [p.enlace_pdf];
+        }
+        if (!yaEsta.Resultado && p.resultado_texto) yaEsta.Resultado = p.resultado_texto;
+        return;
+      }
 
       estudiosEncontrados.push({
         TipoEstudio: tipo,
@@ -1469,7 +1518,7 @@ app.post("/api/estudios-paciente", async (req, res) => {
           "osteoporosis, obs_osteoporosis, cancer_cervico_pap, cancer_cervico_hpv, hepatitis_b, " +
           "hepatitis_c, vih, vdrl, chagas, prostata_psa, fechax, profesional",
       )
-      .eq("dni", dniNormalizado)
+      .in("dni", variantesDni)
       .order("fechax", { ascending: false })
       .limit(1);
 
@@ -1526,7 +1575,7 @@ app.post("/api/estudios-paciente", async (req, res) => {
         if (!hdpHecha(c.resultado) || c.cubierto) return;
         estudiosEncontrados.push({
           TipoEstudio: c.tipo,
-          DNI: dniNormalizado,
+          DNI: dni,
           Fecha: hdp.fechax || "",
           Prestador: hdp.profesional || "",
           Resultado: c.resultado,
@@ -1615,21 +1664,23 @@ app.post("/asignar-superuser", async (req, res) => {
 app.get("/verificar-afiliado/:dni", async (req, res) => {
   const dni = req.params.dni;
   const hoy = new Date().toISOString().split("T")[0];
-  const soapBody = `<?xml version="1.0" encoding="utf-8"?>
+  // El padrón puede tener el DNI con o sin ceros adelante o con letra F/M
+  // (ej. 08433706): se prueban las formas y vale la primera que dé activo.
+  const consultar = async (dniConsulta) => {
+    const soapBody = `<?xml version="1.0" encoding="utf-8"?>
     <soap:Envelope xmlns:soap="http://schemas.xmlsoap.org/soap/envelope/">
         <soap:Body>
             <BEWsValidaAfi.Execute xmlns="IAPOS_WS">
                 <Usuario>CONSULTAPDP</Usuario>
                 <Passwd>1Qaz</Passwd>
-                <Nafiliado>${dni}</Nafiliado>
-                <Badocnumdo>${dni}</Badocnumdo>
+                <Nafiliado>${dniConsulta}</Nafiliado>
+                <Badocnumdo>${dniConsulta}</Badocnumdo>
                 <Tidocodigo_de_documento>96</Tidocodigo_de_documento>
                 <Ogorcodigo>1</Ogorcodigo>
                 <Fechpresta>${hoy}</Fechpresta>
             </BEWsValidaAfi.Execute>
         </soap:Body>
     </soap:Envelope>`;
-  try {
     const response = await padronPost(
       "https://aswe.santafe.gov.ar/iapos-sw-srvt/servlet/abewsvalidaafi",
       soapBody,
@@ -1642,12 +1693,12 @@ app.get("/verificar-afiliado/:dni", async (req, res) => {
         httpsAgent: agenteIapos,
       },
     );
-    const xml = response.data;
+    const xml = String(response.data || "");
     const get = (tag) => {
       const m = xml.match(new RegExp(`<${tag}[^>]*>([^<]*)<\/${tag}>`));
       return m ? m[1].trim() : null;
     };
-    res.json({
+    return {
       esActivo: get("Estado") === "A",
       estado: get("Estado"),
       nombre: get("Apenom"),
@@ -1655,14 +1706,23 @@ app.get("/verificar-afiliado/:dni", async (req, res) => {
       sexo: get("Sexo"),
       localidad: get("Localidad"),
       mensaje: get("Msgdsc"),
-    });
+    };
+  };
+  // Formas a probar: la escrita, sin ceros, con 8 dígitos y con F/M.
+  const num = String(dni).replace(/\D/g, "").replace(/^0+/, "");
+  const formas = [...new Set([String(dni).trim(), num, num && num.padStart(8, "0"), num && "F" + num, num && "M" + num].filter(Boolean))];
+  let primera = null;
+  try {
+    for (const forma of formas) {
+      const r = await consultar(forma);
+      if (r.esActivo) return res.json({ ...r, dniPadron: forma });
+      if (!primera) primera = r;
+    }
+    return res.json(primera);
   } catch (e) {
     console.error("Error consultando webservice IAPOS:", e.message);
-    // "No se pudo verificar" NO es lo mismo que "confirmado inactivo" — si
-    // se devuelve esActivo:false acá, el frontend no puede distinguir un
-    // corte real del webservice de IAPOS de un afiliado genuinamente
-    // inactivo, y termina mostrando "No activo" para todo el mundo
-    // cuando el webservice está caído.
+    // "No se pudo verificar" NO es lo mismo que "confirmado inactivo".
+    if (primera) return res.json(primera);
     res.status(200).json({
       esActivo: false,
       verificacionFallida: true,
@@ -1786,10 +1846,10 @@ app.get("/api/practicas-pendientes/:dni", async (req, res) => {
       supabase
         .from("practicas_autorizadas")
         .select("descripcion_practica, codigo_prestacion")
-        .eq("dni", dni)
+        .in("dni", variantesDniHV(dni))
         .eq("estado", "AUTORIZADA"),
-      supabase.from("enfermeria_consultas").select("id").eq("dni", dni).limit(1),
-      supabase.from("odontologia_consultas").select("id").eq("dni", dni).limit(1),
+      supabase.from("enfermeria_consultas").select("id").in("dni", variantesDniHV(dni)).limit(1),
+      supabase.from("odontologia_consultas").select("id").in("dni", variantesDniHV(dni)).limit(1),
       supabase
         .from("practicas_historicas")
         .select(
@@ -1799,7 +1859,7 @@ app.get("/api/practicas-pendientes/:dni", async (req, res) => {
             "hepatitis_b_anti_core, hepatitis_c, hpv_genotipo_16, hpv_genotipo_18, hpv_otros, " +
             "colesterol_total, colesterol_hdl, colesterol_ldl",
         )
-        .eq("dni", dni),
+        .in("dni", variantesDniHV(dni)),
       supabase
         .from("historial_dia_preventivo")
         .select(
@@ -1807,7 +1867,7 @@ app.get("/api/practicas-pendientes/:dni", async (req, res) => {
             "osteoporosis, cancer_cervico_pap, cancer_cervico_hpv, hepatitis_b, hepatitis_c, " +
             "vih, vdrl, chagas, prostata_psa, fechax",
         )
-        .eq("dni", dni)
+        .in("dni", variantesDniHV(dni))
         .order("fechax", { ascending: false })
         .limit(1),
     ]);
@@ -1859,7 +1919,7 @@ app.get("/api/turnos-externos-afiliado/:dni", async (req, res) => {
     const { data } = await supabase
       .from("turnos_prestadores_externos")
       .select("practica, nombre_prestador, fecha_turno, hora_turno, estado")
-      .eq("dni", req.params.dni)
+      .in("dni", variantesDniHV(req.params.dni))
       .order("created_at", { ascending: false });
     res.json({ success: true, turnos: data || [] });
   } catch (e) {
@@ -1876,7 +1936,7 @@ app.get("/api/derivaciones-afiliado/:dni", async (req, res) => {
     const { data } = await supabase
       .from("derivaciones")
       .select("especialidad, motivo, estado, fecha_seguimiento")
-      .eq("dni", req.params.dni)
+      .in("dni", variantesDniHV(req.params.dni))
       .order("fecha_derivacion", { ascending: false });
     res.json({ success: true, derivaciones: data || [] });
   } catch (e) {
@@ -1890,9 +1950,14 @@ app.get("/api/derivaciones-afiliado/:dni", async (req, res) => {
 // contra estas variantes, no por sufijo: "%5125963" también encontraba a
 // otra persona con DNI 15125963.
 function variantesDniHV(dni) {
-  const num = String(dni || "").replace(/\D/g, "").replace(/^0+/, "");
-  if (!num) return [String(dni || "")];
-  return [num, "0" + num, "F" + num, "M" + num, "L" + num, "F0" + num, "M0" + num];
+  const original = String(dni || "").trim();
+  const num = original.replace(/\D/g, "").replace(/^0+/, "");
+  if (!num) return [original];
+  const set = new Set([
+    original, num, "0" + num, num.padStart(8, "0"),
+    "F" + num, "M" + num, "L" + num, "F0" + num, "M0" + num,
+  ]);
+  return [...set].filter(Boolean);
 }
 
 app.get("/api/ultimo-dp/:dni", async (req, res) => {
