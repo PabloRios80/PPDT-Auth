@@ -1165,9 +1165,10 @@ app.post("/reactivar-prestador", async (req, res) => {
 // la migración ATEM, más de 130 mil filas), "-" (planillas migradas, sin dato),
 // "No aplica" y "Pendiente" (indicado pero no realizado): ninguno cuenta como
 // hecho. Se compara sin mayúsculas ni tildes.
-// OJO: en osteoporosis "No se verifica" SÍ es estudio hecho (densitometría sin
-// osteoporosis), por eso no está en la lista.
-const HDP_NO_HECHO = ["", "-", "no se realiza", "no aplica", "pendiente"];
+// "No se verifica" tampoco cuenta (Coordinación 03/12/2026): en osteoporosis
+// los médicos lo usan sobre todo cuando NO hubo densitometría (en 2026, 3 de
+// cada 4 cierres con "No se verifica" no tienen ningún estudio cargado).
+const HDP_NO_HECHO = ["", "-", "no se realiza", "no aplica", "pendiente", "no se verifica"];
 function resultadoHDPHecho(v) {
   if (v === null || v === undefined) return false;
   const n = String(v)
@@ -1577,7 +1578,8 @@ app.post("/api/estudios-paciente", async (req, res) => {
           TipoEstudio: c.tipo,
           DNI: dni,
           Fecha: hdp.fechax || "",
-          Prestador: hdp.profesional || "",
+          // Es lo que anotó el médico al cerrar: no hay informe cargado.
+          Prestador: `Informado por el médico en el cierre del DP${hdp.profesional ? " (" + hdp.profesional + ")" : ""} — sin informe cargado`,
           Resultado: c.resultado,
           Observaciones: c.obs || "",
         });
