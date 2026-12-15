@@ -1894,8 +1894,26 @@ app.get("/api/practicas-pendientes/:dni", async (req, res) => {
     ];
     const CUBIERTAS_POR_ODONTOLOGIA = ["odontolog", "odontológ"];
 
+    // Prácticas que NO se muestran como pendientes en la consulta del afiliado:
+    // - las del Programa de Seguimiento de Crónicos (HbA1c, microalbuminuria,
+    //   RAC, clearence: códigos 679919-679922 y "PPDTE - ..."), que solo
+    //   cuentan para los pacientes que ingresan a ese seguimiento;
+    // - las consejerías, que se dan siempre por cumplidas en el cierre del DP.
+    const CODIGOS_SEGUIMIENTO_CRONICOS = ["679919", "679920", "679921", "679922"];
+    const esDeSeguimientoCronicos = (desc, codigo) =>
+      CODIGOS_SEGUIMIENTO_CRONICOS.includes(String(codigo || "").trim()) ||
+      desc.startsWith("ppdte") ||
+      desc.startsWith("rac ") || desc.startsWith("rac-") ||
+      desc.includes("microalbumin") ||
+      desc.includes("hemoglobina glicosilada") ||
+      desc.includes("clearence") ||
+      desc.includes("proteinuria");
+    const esConsejeria = (desc) => desc.includes("consejer");
+
     const pendientesFiltradas = (practicas || []).filter((p) => {
-      const desc = (p.descripcion_practica || "").toLowerCase();
+      const desc = (p.descripcion_practica || "").toLowerCase().trim();
+      if (esConsejeria(desc)) return false;
+      if (esDeSeguimientoCronicos(desc, p.codigo_prestacion)) return false;
       if (tieneEnfermeria && CUBIERTAS_POR_ENFERMERIA.some((k) => desc.includes(k)))
         return false;
       if (tieneOdontologia && CUBIERTAS_POR_ODONTOLOGIA.some((k) => desc.includes(k)))
