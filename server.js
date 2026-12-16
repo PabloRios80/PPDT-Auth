@@ -1276,11 +1276,26 @@ app.post("/api/estudios-paciente", async (req, res) => {
         nombrePractica = campoConValor ? campoConValor[0] : "Individual";
       }
 
-      // Un solo renglón de "Laboratorio" por fecha: si ese día hay varias
-      // filas (completa + individuales, o la misma cargada dos veces), se
-      // juntan los valores y los PDF en una sola.
+      // Un renglón de "Laboratorio" por fecha Y por PDF: si ese día se subieron
+      // informes distintos (ej. uno con la química y otro con la SOMF o el HPV),
+      // cada uno queda en su tarjeta con su botón PDF, así el valor que se ve
+      // siempre está en el PDF que se descarga. Las filas del mismo PDF (o sin
+      // PDF) se juntan en una sola, como antes.
       const fechaLab = String(lab.fecha || "").slice(0, 10);
-      const existente = labsPorFecha[fechaLab];
+      const pdfLab = links[0] || "";
+      let existente = labsPorFecha[fechaLab + "|" + pdfLab];
+      if (!existente && !pdfLab) {
+        // Fila sin PDF: va con cualquier tarjeta de ese día.
+        existente = Object.keys(labsPorFecha)
+          .filter((k) => k.startsWith(fechaLab + "|"))
+          .map((k) => labsPorFecha[k])[0];
+      }
+      if (!existente && pdfLab && labsPorFecha[fechaLab + "|"]) {
+        // Había una tarjeta de ese día sin PDF: se le asigna este.
+        existente = labsPorFecha[fechaLab + "|"];
+        delete labsPorFecha[fechaLab + "|"];
+        labsPorFecha[fechaLab + "|" + pdfLab] = existente;
+      }
       if (existente) {
         Object.entries(valoresConDato).forEach(([k, v]) => {
           if (!existente.ResultadosLaboratorio[k]) existente.ResultadosLaboratorio[k] = v;
@@ -1303,7 +1318,7 @@ app.post("/api/estudios-paciente", async (req, res) => {
         LinksPDF: [...links],
         ResultadosLaboratorio: { ...valoresConDato },
       };
-      labsPorFecha[fechaLab] = nuevo;
+      labsPorFecha[fechaLab + "|" + pdfLab] = nuevo;
       estudiosEncontrados.push(nuevo);
     });
 
