@@ -165,15 +165,6 @@
                         <span class="font-bold text-gray-700">Lugar donde se hizo</span>
                         <input type="text" id="extLugar" maxlength="150" placeholder="Ej.: Sanatorio X, Laboratorio Y" class="mt-1 w-full border border-gray-300 rounded-lg px-3 py-2" />
                     </label>
-                    <label class="block">
-                        <span class="font-bold text-gray-700">Resultado</span>
-                        <select id="extResumen" class="mt-1 w-full border border-gray-300 rounded-lg px-3 py-2">
-                            <option value="">Sin indicar</option>
-                            <option>Normal</option>
-                            <option>Patológico</option>
-                            <option>A controlar</option>
-                        </select>
-                    </label>
                 </div>
                 <div id="extAvisoVigencia" class="hidden semaforo-amarillo rounded-lg p-3 text-xs"></div>
 
@@ -824,7 +815,7 @@ function abrirModalExterno() {
     const a = window._afiliadoActual;
     if (!a) return;
     document.getElementById('extPaciente').innerHTML = `Paciente: <strong>${esc(a.nombre || 'DNI ' + a.dni)}</strong> · DNI ${esc(a.dni)}`;
-    ['extTipo','extFecha','extLugar','extResumen','extTexto'].forEach(id => document.getElementById(id).value = '');
+    ['extTipo','extFecha','extLugar','extTexto'].forEach(id => document.getElementById(id).value = '');
     document.getElementById('extArchivos').value = '';
     document.getElementById('extListaArchivos').innerHTML = '';
     document.getElementById('extFecha').max = new Date().toLocaleDateString('en-CA', { timeZone: TZ_AR });
@@ -918,7 +909,6 @@ async function guardarEstudioExterno() {
             body: JSON.stringify({
                 dni: a.dni, nombre_completo: a.nombre, tipo, fecha,
                 lugar: document.getElementById('extLugar').value.trim(),
-                resultado_resumen: document.getElementById('extResumen').value,
                 texto_informe: texto, valores_lab: valores, archivos,
             }),
         });

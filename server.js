@@ -2320,8 +2320,6 @@ app.post("/api/estudios-externos", async (req, res) => {
 
     const texto = String(b.texto_informe || "").trim().slice(0, 20000);
     const lugar = String(b.lugar || "").trim().slice(0, 150);
-    const RESUMENES = ["Normal", "Patológico", "A controlar"];
-    const resumen = RESUMENES.includes(b.resultado_resumen) ? b.resultado_resumen : "";
 
     const valores = {};
     if (tipo === "laboratorio" && b.valores_lab && typeof b.valores_lab === "object") {
@@ -2394,7 +2392,7 @@ app.post("/api/estudios-externos", async (req, res) => {
 
     const cargadoPor = `${usuario.nombre || ""} ${usuario.apellido || ""}`.trim() +
       (usuario.usuario ? ` (${usuario.usuario})` : "");
-    const resultado = [resumen, texto].filter(Boolean).join(" — ") || null;
+    const resultado = texto || null;
 
     const { data: fila, error } = await supabase
       .from("practicas_historicas")
