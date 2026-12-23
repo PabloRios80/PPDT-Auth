@@ -58,6 +58,9 @@ app.use(
   }),
 );
 
+// Estudios externos: los archivos llegan en base64 dentro del JSON (hasta
+// ~30 MB por pedido). Va ANTES del parser general, que tiene límite chico.
+app.use("/api/estudios-externos", express.json({ limit: "45mb" }));
 app.use(express.json());
 app.use(express.urlencoded({ extended: true }));
 app.use(express.static(path.join(__dirname, "public")));
@@ -1283,6 +1286,29 @@ app.post("/api/estudios-paciente", async (req, res) => {
       // PDF) se juntan en una sola, como antes.
       const fechaLab = String(lab.fecha || "").slice(0, 10);
       const pdfLab = links[0] || "";
+      // Laboratorio externo (traído por el afiliado): siempre en su propia
+      // tarjeta, nunca mezclado con los del DP.
+      const esExterno = lab.origen === "externo";
+      if (esExterno) {
+        const ext = {
+          TipoEstudio: "Laboratorio",
+          DNI: lab.dni,
+          Nombre: lab.nombre || "",
+          Apellido: lab.apellido || "",
+          Fecha: lab.fecha || "",
+          Prestador: lab.prestador || "",
+          LinkPDF: links[0] || "",
+          LinksPDF: [...links],
+          ResultadosLaboratorio: { ...valoresConDato },
+          Resultado: lab.resultado || "",
+          Externo: true,
+          ValoresTranscriptos: true,
+          CargadoPor: lab.cargado_por || "",
+        };
+        labsPorFecha["ext|" + lab.id] = ext;
+        estudiosEncontrados.push(ext);
+        return;
+      }
       let existente = labsPorFecha[fechaLab + "|" + pdfLab];
       if (!existente && !pdfLab) {
         // Fila sin PDF: va con cualquier tarjeta de ese día.
@@ -1422,6 +1448,9 @@ app.post("/api/estudios-paciente", async (req, res) => {
         Resultado: p.resultado || "",
         LinkPDF: links[0] || "",
         LinksPDF: links,
+        ...(p.origen === "externo"
+          ? { Externo: true, CargadoPor: p.cargado_por || "" }
+          : {}),
       });
     });
 
@@ -1870,7 +1899,7 @@ app.get("/api/practicas-pendientes/:dni", async (req, res) => {
       supabase
         .from("practicas_historicas")
         .select(
-          "tipo_practica, somf, microalbuminuria, proteinuria, hemoglobina_glicosilada, " +
+          "tipo_practica, origen, somf, microalbuminuria, proteinuria, hemoglobina_glicosilada, " +
             "clearence_creatinina, creatinina, glucemia, trigliceridos, hiv, vdrl, psa, " +
             "indice_filtrado_glomerular, chagas_hai, chagas_eclia, hepatitis_b_antigeno, " +
             "hepatitis_b_anti_core, hepatitis_c, hpv_genotipo_16, hpv_genotipo_18, hpv_otros, " +
@@ -1892,12 +1921,16 @@ app.get("/api/practicas-pendientes/:dni", async (req, res) => {
     const tieneEnfermeria = (enfermeria || []).length > 0;
     const tieneOdontologia = (odontologia || []).length > 0;
 
+    // Los estudios externos (traídos por el afiliado) no cuentan acá: si están
+    // vigentes, la base ya pasó la práctica a EXCEPCIONADA al cargarlos; si son
+    // viejos, la práctica sigue pendiente de verdad.
+    const historicasDP = (historicas || []).filter((h) => h.origen !== "externo");
     const tiposHistoricosSet = new Set(
-      (historicas || [])
+      historicasDP
         .map((h) => h.tipo_practica)
         .filter((t) => t && t !== "laboratorio"),
     );
-    const filasLab = (historicas || []).filter((h) => h.tipo_practica === "laboratorio");
+    const filasLab = historicasDP.filter((h) => h.tipo_practica === "laboratorio");
     const hdp = (hdpRows || [])[0] || null;
 
     const CUBIERTAS_POR_ENFERMERIA = [
@@ -2210,6 +2243,199 @@ app.delete("/prestador-practicas/:id_prestador/:practica", async (req, res) => {
     res.json({ success: true });
   } catch (e) {
     res.status(500).json({ success: false, message: e.message });
+  }
+});
+
+// ── ESTUDIOS EXTERNOS (traídos por el afiliado / hechos fuera del DP) ──
+// Los carga el PV desde Consulta de Afiliado. Se guardan en
+// practicas_historicas con origen "externo" y prestador "Externo – traído
+// por el afiliado": NO pasan por practicas_autorizadas, así que nunca se
+// facturan ni van a carga en SIOS. Se ven en todas las apps como un estudio
+// más. Si el estudio está vigente, un trigger de la base pasa a EXCEPCIONADA
+// la práctica autorizada que cubre (tabla cobertura_estudio_externo).
+const PRESTADOR_EXTERNO = "Externo – traído por el afiliado";
+const TIPOS_EXTERNOS = {
+  mamografia: "Mamografía",
+  eco_mamaria: "Ecografía mamaria",
+  ecografia: "Ecografía abdominal / aorta",
+  densitometria: "Densitometría",
+  vcc: "Videocolonoscopía (VCC)",
+  papanicolau: "Papanicolau (PAP)",
+  espirometria: "Espirometría",
+  oftalmologia: "Oftalmología",
+  laboratorio: "Laboratorio",
+};
+const CAMPOS_LAB_EXTERNO = [
+  "glucemia", "creatinina", "indice_filtrado_glomerular", "colesterol_total",
+  "colesterol_hdl", "colesterol_ldl", "trigliceridos", "hiv", "vdrl",
+  "hepatitis_b_antigeno", "hepatitis_b_anti_core", "hepatitis_c", "chagas_hai",
+  "chagas_eclia", "psa", "somf", "hpv_genotipo_16", "hpv_genotipo_18", "hpv_otros",
+  "hemoglobina_glicosilada", "microalbuminuria",
+];
+const MIME_EXTERNOS = {
+  "application/pdf": "pdf",
+  "image/jpeg": "jpg",
+  "image/png": "png",
+  "image/webp": "webp",
+  "image/heic": "heic",
+  "image/heif": "heif",
+  "application/msword": "doc",
+  "application/vnd.openxmlformats-officedocument.wordprocessingml.document": "docx",
+};
+const MAX_ARCHIVO_EXTERNO = 15 * 1024 * 1024; // 15 MB por archivo
+const MAX_TOTAL_EXTERNO = 30 * 1024 * 1024; // 30 MB por carga
+
+app.post("/api/estudios-externos", async (req, res) => {
+  let usuario;
+  try {
+    const token = req.headers.authorization?.replace("Bearer ", "");
+    if (!token) return res.status(401).json({ success: false, message: "Sesión vencida. Volvé a ingresar." });
+    usuario = jwt.verify(token, JWT_SECRET);
+  } catch (e) {
+    return res.status(401).json({ success: false, message: "Sesión vencida. Volvé a ingresar." });
+  }
+
+  const subidos = []; // para borrar los archivos si algo falla
+  const borrarSubidos = async () => {
+    if (subidos.length)
+      await supabase.storage.from("resultados-practicas").remove(subidos).catch(() => {});
+  };
+
+  try {
+    const b = req.body || {};
+    const num = String(b.dni || "").replace(/\D/g, "").replace(/^0+/, "");
+    if (!num || num.length < 6)
+      return res.status(400).json({ success: false, message: "DNI inválido." });
+
+    const tipo = String(b.tipo || "");
+    if (!TIPOS_EXTERNOS[tipo])
+      return res.status(400).json({ success: false, message: "Elegí el tipo de estudio." });
+
+    const fecha = String(b.fecha || "").slice(0, 10);
+    const hoy = new Date().toLocaleDateString("en-CA", { timeZone: "America/Argentina/Buenos_Aires" });
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(fecha) || fecha < "2000-01-01")
+      return res.status(400).json({ success: false, message: "Ingresá la fecha en que se hizo el estudio." });
+    if (fecha > hoy)
+      return res.status(400).json({ success: false, message: "La fecha del estudio no puede ser posterior a hoy." });
+
+    const texto = String(b.texto_informe || "").trim().slice(0, 20000);
+    const lugar = String(b.lugar || "").trim().slice(0, 150);
+    const RESUMENES = ["Normal", "Patológico", "A controlar"];
+    const resumen = RESUMENES.includes(b.resultado_resumen) ? b.resultado_resumen : "";
+
+    const valores = {};
+    if (tipo === "laboratorio" && b.valores_lab && typeof b.valores_lab === "object") {
+      CAMPOS_LAB_EXTERNO.forEach((c) => {
+        const v = String(b.valores_lab[c] ?? "").trim().slice(0, 100);
+        if (v) valores[c] = v;
+      });
+    }
+    if (tipo === "laboratorio" && Object.keys(valores).length === 0)
+      return res.status(400).json({ success: false, message: "Cargá al menos un valor del laboratorio." });
+
+    const archivos = Array.isArray(b.archivos) ? b.archivos.slice(0, 10) : [];
+    if (!archivos.length && texto.length < 20)
+      return res.status(400).json({
+        success: false,
+        message: "Adjuntá el informe (PDF, foto o Word) o copiá el texto del informe.",
+      });
+
+    // Archivos → storage (bucket público resultados-practicas, carpeta del DNI)
+    let total = 0;
+    const links = [];
+    const marca = Date.now();
+    for (let i = 0; i < archivos.length; i++) {
+      const a = archivos[i] || {};
+      const mime = String(a.tipo_mime || "").toLowerCase();
+      const ext = MIME_EXTERNOS[mime];
+      if (!ext) {
+        await borrarSubidos();
+        return res.status(400).json({
+          success: false,
+          message: `El archivo "${a.nombre || i + 1}" no es PDF, foto ni Word.`,
+        });
+      }
+      const buf = Buffer.from(String(a.base64 || "").replace(/^data:[^,]*,/, ""), "base64");
+      total += buf.length;
+      if (!buf.length || buf.length > MAX_ARCHIVO_EXTERNO || total > MAX_TOTAL_EXTERNO) {
+        await borrarSubidos();
+        return res.status(400).json({
+          success: false,
+          message: "Los archivos son demasiado grandes (máximo 15 MB cada uno y 30 MB en total).",
+        });
+      }
+      const ruta = `${num}/externo_${marca}_${i + 1}.${ext}`;
+      const { error: errSubida } = await supabase.storage
+        .from("resultados-practicas")
+        .upload(ruta, buf, { contentType: mime, upsert: false });
+      if (errSubida) throw new Error("No se pudo subir el archivo: " + errSubida.message);
+      subidos.push(ruta);
+      links.push(supabase.storage.from("resultados-practicas").getPublicUrl(ruta).data.publicUrl);
+    }
+
+    // Nombre del paciente: el que ya figura en sus estudios; si no, el del padrón.
+    let nombre = "", apellido = "";
+    const { data: previa } = await supabase
+      .from("practicas_historicas")
+      .select("nombre, apellido")
+      .in("dni", variantesDniHV(num))
+      .not("apellido", "is", null)
+      .order("fecha", { ascending: false })
+      .limit(1)
+      .maybeSingle();
+    if (previa && previa.apellido) {
+      nombre = previa.nombre || "";
+      apellido = previa.apellido || "";
+    } else if (b.nombre_completo) {
+      const partes = String(b.nombre_completo).trim().split(/\s+/);
+      apellido = partes.shift() || "";
+      nombre = partes.join(" ");
+    }
+
+    const cargadoPor = `${usuario.nombre || ""} ${usuario.apellido || ""}`.trim() +
+      (usuario.usuario ? ` (${usuario.usuario})` : "");
+    const resultado = [resumen, texto].filter(Boolean).join(" — ") || null;
+
+    const { data: fila, error } = await supabase
+      .from("practicas_historicas")
+      .insert({
+        dni: num,
+        nombre: nombre || null,
+        apellido: apellido || null,
+        tipo_practica: tipo,
+        fecha,
+        prestador: PRESTADOR_EXTERNO + (lugar ? ` (${lugar})` : ""),
+        resultado,
+        link_pdf: links.length ? JSON.stringify(links) : null,
+        es_individual: false,
+        origen: "externo",
+        cargado_por: cargadoPor || "PV",
+        lugar_realizacion: lugar || null,
+        ...valores,
+      })
+      .select("id")
+      .single();
+    if (error) throw new Error(error.message);
+
+    // Qué prácticas autorizadas quedaron cubiertas (las marca el trigger)
+    const { data: cubiertas } = await supabase
+      .from("practicas_autorizadas")
+      .select("descripcion_practica")
+      .in("dni", variantesDniHV(num))
+      .eq("estado", "EXCEPCIONADA")
+      .like("observaciones", `%registro #${fila.id}).%`);
+
+    console.log(`📎 Estudio externo #${fila.id} (${tipo}) DNI ${num} por ${cargadoPor}`);
+    res.json({
+      success: true,
+      id: fila.id,
+      links,
+      excepcionadas: (cubiertas || []).map((c) => c.descripcion_practica),
+    });
+  } catch (e) {
+    console.error("Error en /api/estudios-externos:", e.message);
+    await borrarSubidos();
+    res.status(500).json({ success: false, message: "No se pudo guardar el estudio. Intentá de nuevo." });
   }
 });
 
