@@ -2012,6 +2012,81 @@ app.get("/api/derivaciones-afiliado/:dni", async (req, res) => {
   }
 });
 
+// ── SEGUIMIENTO DE CRÓNICOS Y CONSULTAS EXTRAMÓDULO (Consulta de Afiliado) ──
+// Para el PV no se muestra todo: de cada seguimiento solo los temas con
+// calificación Regular/Malo y los que tienen observaciones, más la
+// observación general del profesional. De las extramódulo: motivo,
+// diagnóstico, indicaciones y recordatorio.
+const TEMAS_SEGUIMIENTO = {
+  riesgo_cardiovascular: "Riesgo cardiovascular", hipertension: "Hipertensión",
+  diabetes: "Diabetes", dislipemia: "Dislipemia", imc: "IMC / peso",
+  tabaquismo: "Tabaquismo", consumo_alcohol: "Consumo de alcohol",
+  actividad_fisica: "Actividad física", alimentacion_saludable: "Alimentación",
+  actividad_descanso: "Actividad y descanso", gestion_emocional: "Gestión emocional",
+  depresion: "Depresión", violencia: "Violencia", redes_apoyo: "Redes de apoyo",
+  adherencia_tratamiento: "Adherencia al tratamiento", erc: "Enfermedad renal crónica",
+  epoc: "EPOC", somf: "SOMF", colonoscopia: "Colonoscopía", mamografia: "Mamografía",
+  papanicolau: "Papanicolau", hpv: "HPV", psa: "PSA", osteoporosis: "Osteoporosis",
+  aneurisma_aorta: "Aneurisma de aorta", hepatitis_b: "Hepatitis B",
+  hepatitis_c: "Hepatitis C", vih: "VIH", its: "ITS", agudeza_visual: "Agudeza visual",
+  control_odontologico: "Control odontológico", prevencion_caidas: "Prevención de caídas",
+  acido_folico: "Ácido fólico", seguridad_vial: "Seguridad vial", aspirina: "Aspirina",
+};
+const CALIF_ALERTA = ["regular", "malo"];
+
+app.get("/api/seguimientos-afiliado/:dni", async (req, res) => {
+  try {
+    const token = req.headers.authorization?.replace("Bearer ", "");
+    if (!token) return res.status(401).json({ success: false });
+    jwt.verify(token, JWT_SECRET);
+
+    const variantes = variantesDniHV(req.params.dni);
+    const [seg, ext] = await Promise.all([
+      supabase.from("seguimiento_cronicos").select("*")
+        .in("dni_paciente", variantes).order("fecha_seguimiento", { ascending: false }),
+      supabase.from("consultas_extramodulo")
+        .select("fecha, profesional, motivo_consulta, diagnostico, indicaciones, recordatorio")
+        .in("dni", variantes).order("fecha", { ascending: false }),
+    ]);
+    if (seg.error) throw seg.error;
+    if (ext.error) throw ext.error;
+
+    const txt = (v) => (v === null || v === undefined ? "" : String(v).trim());
+    const seguimientos = (seg.data || []).map((s) => {
+      const temas = [];
+      Object.entries(TEMAS_SEGUIMIENTO).forEach(([clave, nombre]) => {
+        const calif = txt(s[clave + "_calificacion"]);
+        const obs = txt(s[clave + "_observaciones"]);
+        const alerta = CALIF_ALERTA.includes(calif.toLowerCase());
+        if (alerta || obs) temas.push({ tema: nombre, calificacion: calif || null, alerta, observacion: obs || null });
+      });
+      // Primero lo que está mal, después lo regular, después solo observaciones
+      const peso = (t) => (/malo/i.test(t.calificacion || "") ? 0 : t.alerta ? 1 : 2);
+      temas.sort((a, b) => peso(a) - peso(b));
+      return {
+        fecha: s.fecha_seguimiento || s.created_at,
+        profesional: s.profesional_apellido_nombre || "",
+        temas,
+        observacion_profesional: txt(s.observacion_profesional) || null,
+      };
+    });
+
+    const extramodulo = (ext.data || []).map((c) => ({
+      fecha: c.fecha,
+      profesional: c.profesional || "",
+      motivo: txt(c.motivo_consulta) || null,
+      diagnostico: txt(c.diagnostico) || null,
+      indicaciones: txt(c.indicaciones) || null,
+      recordatorio: txt(c.recordatorio) || null,
+    }));
+
+    res.json({ success: true, seguimientos, extramodulo });
+  } catch (e) {
+    console.error("Error en /api/seguimientos-afiliado:", e.message);
+    res.status(500).json({ success: false, seguimientos: [], extramodulo: [] });
+  }
+});
+
 // Último DP por DNI
 // Variantes con que puede estar guardado un mismo DNI en la base: con o sin
 // ceros adelante y con o sin letra (F/M/L de LC/LE). Se busca por igualdad
